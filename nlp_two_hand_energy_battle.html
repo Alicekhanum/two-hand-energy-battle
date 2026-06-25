@@ -1,0 +1,477 @@
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+#wrap{position:relative;width:100%;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:16/9;max-height:520px}
+#vid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1);opacity:0.85}
+#overlay{position:absolute;inset:0;width:100%;height:100%}
+#hud{position:absolute;inset:0;pointer-events:none;padding:14px}
+.hand-label{
+  position:absolute;font-family:var(--font-sans,sans-serif);
+  font-size:12px;font-weight:500;color:#fff;
+  background:rgba(0,0,0,0.45);padding:3px 9px;border-radius:20px;
+}
+#status-bar{
+  position:absolute;bottom:0;left:0;right:0;
+  background:rgba(0,0,0,0.6);
+  padding:10px 16px;
+  display:flex;align-items:center;justify-content:space-between;
+  border-top:0.5px solid rgba(255,255,255,0.1);
+}
+#status-text{font-family:var(--font-sans,sans-serif);font-size:13px;color:rgba(255,255,255,0.75)}
+#score-display{font-family:var(--font-sans,sans-serif);font-size:13px;font-weight:500;color:#fff}
+#start-screen{
+  position:absolute;inset:0;
+  background:rgba(0,0,0,0.75);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:16px;border-radius:12px;
+}
+#start-screen h2{font-family:var(--font-sans,sans-serif);font-size:18px;font-weight:500;color:#fff}
+#start-screen p{font-family:var(--font-sans,sans-serif);font-size:13px;color:rgba(255,255,255,0.65);text-align:center;max-width:300px;line-height:1.6}
+#start-btn{
+  background:rgba(255,255,255,0.1);border:0.5px solid rgba(255,255,255,0.3);
+  border-radius:8px;color:#fff;font-family:var(--font-sans,sans-serif);
+  font-size:14px;padding:10px 28px;cursor:pointer;
+}
+#start-btn:hover{background:rgba(255,255,255,0.2)}
+#gesture-feed{
+  position:absolute;top:14px;right:14px;
+  display:flex;gap:10px;
+}
+.gesture-card{
+  background:rgba(0,0,0,0.5);border:0.5px solid rgba(255,255,255,0.15);
+  border-radius:10px;padding:6px 12px;text-align:center;min-width:80px;
+}
+.gesture-card .gc-label{font-family:var(--font-sans,sans-serif);font-size:10px;color:rgba(255,255,255,0.5);margin-bottom:2px}
+.gesture-card .gc-val{font-family:var(--font-sans,sans-serif);font-size:12px;font-weight:500;color:#fff}
+#combo-popup{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  font-family:var(--font-sans,sans-serif);font-size:22px;font-weight:500;
+  color:#fff;pointer-events:none;opacity:0;transition:opacity 0.3s;
+  text-align:center;
+}
+#hp-bar-wrap{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:center}
+#hp-bar{width:200px;height:6px;background:rgba(255,255,255,0.15);border-radius:3px;overflow:hidden}
+#hp-fill{height:100%;width:100%;background:#ff5555;border-radius:3px;transition:width 0.2s}
+</style>
+
+<div id="wrap">
+  <video id="vid" autoplay muted playsinline></video>
+  <canvas id="overlay"></canvas>
+
+  <div id="hp-bar-wrap">
+    <div style="text-align:center">
+      <div style="font-family:var(--font-sans,sans-serif);font-size:10px;color:rgba(255,255,255,0.5);margin-bottom:4px">enemy hp</div>
+      <div id="hp-bar"><div id="hp-fill"></div></div>
+    </div>
+  </div>
+
+  <div id="gesture-feed">
+    <div class="gesture-card">
+      <div class="gc-label">left hand</div>
+      <div class="gc-val" id="left-gesture">—</div>
+    </div>
+    <div class="gesture-card">
+      <div class="gc-label">right hand</div>
+      <div class="gc-val" id="right-gesture">—</div>
+    </div>
+  </div>
+
+  <div id="combo-popup"></div>
+
+  <div id="status-bar">
+    <div id="status-text">Initializing...</div>
+    <div id="score-display">score: <span id="score">0</span></div>
+  </div>
+
+  <div id="start-screen">
+    <h2>Two-hand energy battle</h2>
+    <p>Uses your webcam and MediaPipe hand tracking. Point with one hand to shoot beams. Open palm with the other to raise a shield. Works completely in-browser — no data leaves your device.</p>
+    <button id="start-btn">Enable camera</button>
+    <p style="font-size:11px;color:rgba(255,255,255,0.35)">Camera permission required</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@0.3.1620248257/drawing_utils.min.js"></script>
+
+<script>
+const vid = document.getElementById('vid');
+const overlay = document.getElementById('overlay');
+const ctx = overlay.getContext('2d');
+const startBtn = document.getElementById('start-btn');
+const startScreen = document.getElementById('start-screen');
+const statusText = document.getElementById('status-text');
+const scoreEl = document.getElementById('score');
+const leftGestureEl = document.getElementById('left-gesture');
+const rightGestureEl = document.getElementById('right-gesture');
+const hpFill = document.getElementById('hp-fill');
+const comboPopup = document.getElementById('combo-popup');
+
+let W=0,H=0;
+let score=0, enemyHp=100;
+let particles=[], beams=[], enemies=[];
+let lastResults=null;
+let handStates={left:{gesture:'none',pos:{x:0,y:0},shielding:false,beamCooldown:0},right:{gesture:'none',pos:{x:0,y:0},shielding:false,beamCooldown:0}};
+let comboCount=0, comboTimer=0;
+let animId=null;
+let mpReady=false;
+let spawnTimer=0;
+
+function resize(){
+  W=overlay.offsetWidth; H=overlay.offsetHeight;
+  overlay.width=W; overlay.height=H;
+}
+
+function classifyGesture(lm){
+  if(!lm||lm.length<21) return 'none';
+  const wrist=lm[0];
+  const tips=[lm[8],lm[12],lm[16],lm[20]];
+  const pips=[lm[6],lm[10],lm[14],lm[18]];
+  const thumbTip=lm[4], thumbBase=lm[2];
+
+  const extended=tips.map((t,i)=>t.y<pips[i].y-0.02);
+  const allOpen=extended.every(Boolean);
+  const allClosed=extended.every(e=>!e);
+  const indexOnly=extended[0]&&!extended[1]&&!extended[2]&&!extended[3];
+  const twoFingers=extended[0]&&extended[1]&&!extended[2]&&!extended[3];
+
+  if(allOpen) return 'shield';
+  if(indexOnly) return 'beam';
+  if(twoFingers) return 'double-beam';
+  if(allClosed) return 'fist';
+  return 'idle';
+}
+
+function getLandmarkPos(lm, idx){
+  if(!lm||!lm[idx]) return {x:0,y:0};
+  return {x:(1-lm[idx].x)*W, y:lm[idx].y*H};
+}
+
+function spawnEnemy(){
+  const side=Math.random()<0.5?-1:1;
+  const y=H*0.2+Math.random()*H*0.5;
+  enemies.push({
+    x:side===-1?-30:W+30, y,
+    vx:side*(1.5+Math.random()*1.5),
+    vy:(Math.random()-0.5)*1.5,
+    r:16+Math.random()*8,
+    hp:3, color:'#ff4466',
+    pulse:Math.random()*Math.PI*2
+  });
+}
+
+function fireBeam(fromPos, color, power){
+  const cx=W/2, cy=H/2;
+  const dx=cx-fromPos.x, dy=cy-fromPos.y;
+  const len=Math.sqrt(dx*dx+dy*dy)||1;
+  beams.push({
+    x:fromPos.x, y:fromPos.y,
+    vx:(dx/len)*10*(power||1),
+    vy:(dy/len)*10*(power||1),
+    life:40, color, r:8+(power||1)*4,
+    trail:[]
+  });
+}
+
+function spawnParticles(x,y,color,n,speed){
+  for(let i=0;i<n;i++){
+    const a=Math.random()*Math.PI*2;
+    const s=(0.5+Math.random()*0.5)*(speed||3);
+    particles.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,r:2+Math.random()*4,life:35+Math.random()*20,maxLife:55,color});
+  }
+}
+
+function showCombo(text){
+  comboPopup.textContent=text;
+  comboPopup.style.opacity='1';
+  clearTimeout(comboPopup._t);
+  comboPopup._t=setTimeout(()=>comboPopup.style.opacity='0',800);
+}
+
+function drawHandOrb(pos, color, gesture, label){
+  ctx.save();
+  const r = gesture==='beam'||gesture==='double-beam'?18:22;
+
+  if(gesture==='shield'){
+    ctx.beginPath();
+    ctx.arc(pos.x,pos.y,44,0,Math.PI*2);
+    ctx.strokeStyle=color;
+    ctx.lineWidth=2;
+    ctx.globalAlpha=0.5+0.2*Math.sin(Date.now()/120);
+    ctx.stroke();
+    ctx.globalAlpha=0.1+0.05*Math.sin(Date.now()/120);
+    ctx.fillStyle=color;
+    ctx.fill();
+    ctx.globalAlpha=1;
+  }
+
+  ctx.beginPath();
+  ctx.arc(pos.x,pos.y,r,0,Math.PI*2);
+  ctx.fillStyle=color;
+  ctx.globalAlpha=0.85;
+  ctx.fill();
+  ctx.globalAlpha=1;
+
+  if(gesture==='beam'||gesture==='double-beam'){
+    const cx=W/2,cy=H/2;
+    const dx=cx-pos.x,dy=cy-pos.y;
+    const len=Math.sqrt(dx*dx+dy*dy)||1;
+    const ex=pos.x+dx/len*60, ey=pos.y+dy/len*60;
+    ctx.beginPath();
+    ctx.moveTo(pos.x,pos.y);
+    ctx.lineTo(ex,ey);
+    ctx.strokeStyle=color;
+    ctx.lineWidth=gesture==='double-beam'?5:3;
+    ctx.globalAlpha=0.6+0.2*Math.sin(Date.now()/80);
+    ctx.stroke();
+    ctx.globalAlpha=1;
+  }
+
+  ctx.fillStyle='rgba(255,255,255,0.9)';
+  ctx.font='500 11px sans-serif';
+  ctx.textAlign='center';
+  ctx.textBaseline='top';
+  ctx.fillText(label, pos.x, pos.y+r+6);
+  ctx.restore();
+}
+
+function drawEnemy(e){
+  ctx.save();
+  const pulse=0.9+0.1*Math.sin(Date.now()/200+e.pulse);
+  ctx.beginPath();
+  ctx.arc(e.x,e.y,e.r*pulse,0,Math.PI*2);
+  ctx.fillStyle=e.color;
+  ctx.globalAlpha=0.85;
+  ctx.fill();
+  ctx.globalAlpha=1;
+  ctx.strokeStyle='rgba(255,100,100,0.6)';
+  ctx.lineWidth=1;
+  ctx.stroke();
+
+  const hpW=e.r*2;
+  ctx.fillStyle='rgba(255,255,255,0.15)';
+  ctx.fillRect(e.x-hpW/2,e.y-e.r-10,hpW,4);
+  ctx.fillStyle='#ff5555';
+  ctx.fillRect(e.x-hpW/2,e.y-e.r-10,hpW*(e.hp/3),4);
+  ctx.restore();
+}
+
+function drawBeam(b){
+  ctx.save();
+  b.trail.push({x:b.x,y:b.y});
+  if(b.trail.length>10) b.trail.shift();
+  for(let t=0;t<b.trail.length-1;t++){
+    ctx.beginPath();
+    ctx.moveTo(b.trail[t].x,b.trail[t].y);
+    ctx.lineTo(b.trail[t+1].x,b.trail[t+1].y);
+    ctx.strokeStyle=b.color;
+    ctx.globalAlpha=(t/b.trail.length)*0.5;
+    ctx.lineWidth=b.r*(t/b.trail.length);
+    ctx.lineCap='round';
+    ctx.stroke();
+  }
+  ctx.globalAlpha=1;
+  ctx.beginPath();
+  ctx.arc(b.x,b.y,b.r*0.6,0,Math.PI*2);
+  ctx.fillStyle=b.color;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(b.x,b.y,b.r*0.2,0,Math.PI*2);
+  ctx.fillStyle='#fff';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawParticle(p){
+  const a=p.life/p.maxLife;
+  ctx.save();
+  ctx.globalAlpha=a;
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,p.r*a,0,Math.PI*2);
+  ctx.fillStyle=p.color;
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSkeletonHand(lm, color){
+  if(!lm||lm.length<21) return;
+  const conns=[
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],[0,17]
+  ];
+  ctx.save();
+  ctx.strokeStyle=color;
+  ctx.lineWidth=1.5;
+  ctx.globalAlpha=0.5;
+  for(const [a,b] of conns){
+    const pa=getLandmarkPos(lm,a), pb=getLandmarkPos(lm,b);
+    ctx.beginPath();
+    ctx.moveTo(pa.x,pa.y);
+    ctx.lineTo(pb.x,pb.y);
+    ctx.stroke();
+  }
+  ctx.globalAlpha=0.7;
+  for(let i=0;i<21;i++){
+    const p=getLandmarkPos(lm,i);
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,i===0?4:2,0,Math.PI*2);
+    ctx.fillStyle=color;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function update(){
+  if(!mpReady) return;
+  resize();
+  ctx.clearRect(0,0,W,H);
+
+  const lr=lastResults;
+  handStates.left.gesture='none';
+  handStates.right.gesture='none';
+
+  if(lr&&lr.multiHandLandmarks){
+    lr.multiHandLandmarks.forEach((lm,i)=>{
+      const label=lr.multiHandedness[i]?.label||'';
+      const side=label==='Left'?'right':'left';
+      const color=side==='left'?'#ff5555':'#5599ff';
+      const gesture=classifyGesture(lm);
+      const tipIdx=side==='left'?8:8;
+      const pos=getLandmarkPos(lm,8);
+
+      drawSkeletonHand(lm,color);
+      drawHandOrb(pos,color,gesture,side==='left'?'left':'right');
+
+      handStates[side].gesture=gesture;
+      handStates[side].pos=pos;
+      handStates[side].shielding=(gesture==='shield');
+
+      if(handStates[side].beamCooldown>0) handStates[side].beamCooldown--;
+
+      if((gesture==='beam'||gesture==='double-beam')&&handStates[side].beamCooldown<=0){
+        const power=gesture==='double-beam'?1.6:1;
+        fireBeam(pos,color,power);
+        handStates[side].beamCooldown=gesture==='double-beam'?18:25;
+        spawnParticles(pos.x,pos.y,color,5,1.5);
+      }
+    });
+  }
+
+  leftGestureEl.textContent=handStates.left.gesture==='none'?'—':handStates.left.gesture;
+  rightGestureEl.textContent=handStates.right.gesture==='none'?'—':handStates.right.gesture;
+
+  spawnTimer--;
+  if(spawnTimer<=0){
+    spawnEnemy();
+    spawnTimer=Math.max(80,180-Math.floor(score/10)*5);
+  }
+
+  const shielding=handStates.left.shielding||handStates.right.shielding;
+  const shieldPos=handStates.left.shielding?handStates.left.pos:handStates.right.pos;
+
+  enemies.forEach(e=>{
+    e.x+=e.vx; e.y+=e.vy;
+    e.pulse+=0.05;
+    if(e.y<0||e.y>H) e.vy*=-1;
+    drawEnemy(e);
+  });
+
+  beams.forEach((b,bi)=>{
+    b.x+=b.vx; b.y+=b.vy; b.life--;
+    drawBeam(b);
+
+    for(let ei=enemies.length-1;ei>=0;ei--){
+      const e=enemies[ei];
+      const dx=b.x-e.x,dy=b.y-e.y;
+      if(Math.sqrt(dx*dx+dy*dy)<e.r+b.r){
+        e.hp--;
+        spawnParticles(b.x,b.y,b.color,12,4);
+        beams.splice(bi,1);
+        if(e.hp<=0){
+          spawnParticles(e.x,e.y,'#ff4466',20,5);
+          enemies.splice(ei,1);
+          score++;
+          scoreEl.textContent=score;
+          comboCount++;
+          comboTimer=120;
+          if(comboCount>=3) showCombo(`x${comboCount} combo!`);
+        }
+        return;
+      }
+    }
+  });
+
+  if(comboTimer>0) comboTimer--;
+  else comboCount=0;
+
+  for(let ei=enemies.length-1;ei>=0;ei--){
+    const e=enemies[ei];
+    const atEdge=e.x<-50||e.x>W+50;
+    if(atEdge){
+      if(shielding){
+        const sdx=e.x-shieldPos.x, sdy=e.y-shieldPos.y;
+        if(Math.sqrt(sdx*sdx+sdy*sdy)<120){
+          spawnParticles(e.x,e.y,'#5599ff',15,4);
+          enemies.splice(ei,1);
+          showCombo('Blocked!');
+          score++;
+          scoreEl.textContent=score;
+          continue;
+        }
+      }
+      if(e.x<-50&&e.vx<0){
+        enemies.splice(ei,1);
+        enemyHp=Math.max(0,enemyHp-10);
+        hpFill.style.width=(100-enemyHp)+'%';
+        spawnParticles(0,e.y,'#ff4466',10,3);
+      }
+      if(e.x>W+50&&e.vx>0){
+        enemies.splice(ei,1);
+        enemyHp=Math.max(0,enemyHp-10);
+        hpFill.style.width=(100-enemyHp)+'%';
+        spawnParticles(W,e.y,'#ff4466',10,3);
+      }
+    }
+  }
+
+  beams=beams.filter(b=>b.life>0&&b.x>-100&&b.x<W+100&&b.y>-100&&b.y<H+100);
+  particles.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vx*=0.92;p.vy*=0.92;p.life--;});
+  particles.forEach(drawParticle);
+  particles=particles.filter(p=>p.life>0);
+
+  animId=requestAnimationFrame(update);
+}
+
+startBtn.addEventListener('click',async()=>{
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:1280,height:720}});
+    vid.srcObject=stream;
+    await new Promise(r=>vid.onloadedmetadata=r);
+    await vid.play();
+    startScreen.style.display='none';
+    statusText.textContent='Loading hand tracking model...';
+    resize();
+
+    const hands=new Hands({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${f}`});
+    hands.setOptions({maxNumHands:2,modelComplexity:1,minDetectionConfidence:0.7,minTrackingConfidence:0.6});
+    hands.onResults(results=>{
+      lastResults=results;
+      if(!mpReady){
+        mpReady=true;
+        statusText.textContent='Point to shoot  ·  Open palm to shield  ·  Two fingers = double beam';
+        update();
+      }
+    });
+
+    const camera=new Camera(vid,{onFrame:async()=>{await hands.send({image:vid})},width:1280,height:720});
+    camera.start();
+  } catch(err){
+    statusText.textContent='Camera access denied — please allow camera permission and reload.';
+    startScreen.querySelector('p:last-child').textContent=err.message;
+  }
+});
+</script>
